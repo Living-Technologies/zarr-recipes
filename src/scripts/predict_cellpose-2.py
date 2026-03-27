@@ -58,7 +58,7 @@ def loadTiffData(fname):
 
         #get scale version of image.
         simg = scaler.scale(numpy.array(data[block_id[0]][0:2]))
-        y = model.eval( simg, z_axis=1,channel_axis=0, do_3D = True, anisotropy=anisotropy )
+        y = model.eval( simg, z_axis=1,channel_axis=0, do_3D = True, anisotropy=anisotropy, normalize={"percentile": [1, 99]})
         #recover the time axis
         pred = numpy.expand_dims(y[0], (0, 1))
         return pred
@@ -107,7 +107,7 @@ def loadZarrData(fname):
     def torchit( block_id, model=model, data=data, anisotropy=anisotropy, scaler = scaler):
         #get scale version of image.
         simg = scaler.scale(numpy.array(data[block_id[0]]))
-        y = model.eval( simg, z_axis=1,channel_axis=0, do_3D = True, anisotropy=anisotropy )
+        y = model.eval( simg, z_axis=1,channel_axis=0, do_3D = True, anisotropy=anisotropy, normalize={"percentile": [1, 99]} )
         #recover the time axis
         pred = numpy.expand_dims(y[0], (0, 1))
         return pred
