@@ -116,7 +116,7 @@ class Predictor:
 if __name__=="__main__":
     img_path = pathlib.Path(sys.argv[1])
     #dask.config.set(workers=2)
-    if sys.argv[1].endswith('.zarr'):
+    if img_path.suffix == '.zarr':
         data, scales = loadZarrData(img_path)
     else:
         data, scales = loadTiffData(img_path)
