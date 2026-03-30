@@ -69,6 +69,9 @@ class Predictor:
     def setOutpath(self, outpath):
         self.outpath = outpath
 
+    def setChannels(self, channels):
+        self.channels = channels
+
     def processData(self, data, scales):
         first = 0
         last = data.shape[0]
@@ -88,7 +91,7 @@ class Predictor:
 
         def torchit( block_id, model=model, data=data, anisotropy=anisotropy, scaler = scaler):
             #get scale version of image.
-            simg = scaler.scale( numpy.array( data[ block_id[0], 0:1 ] ) )
+            simg = scaler.scale( numpy.array( data[ block_id[0], self.channels ] ) )
             y = model.eval( simg, z_axis=1,channel_axis=0, do_3D = True, anisotropy=anisotropy, normalize={"percentile": [1, 99]} )
             #recover the time axis
             pred = numpy.expand_dims(y[0], (0, 1))
@@ -123,5 +126,6 @@ if __name__=="__main__":
 
 
     predictor = Predictor()
+    predictor.setChannels( slice(0,1) )
     predictor.setOutpath(opth)
     predictor.processData(data, scales)
