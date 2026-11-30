@@ -1,2 +1,2 @@
-from .zarr_adapter import loadZarr, saveZarr
 
+from .predictor import Predictor

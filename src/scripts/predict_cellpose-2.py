@@ -11,12 +11,14 @@ import skimage
 import tifffile
 
 class ScaleImage:
-    def __init__(self,shape, scale):
+    def __init__(self,shape, scale, target=(1.0, 1.0, 1.0)):
         w = shape[-1]
         h = shape[-2]
         d = shape[-3]
-
-        self.out_shape = (int(scale[0]*d), int(scale[1]*h), int(scale[2]*w))
+        s0 = numpy.array(scale)
+        s1 = numpy.array(target)
+        factor_values = s0/s1
+        self.out_shape = (int(factor_values[0]*d), int(factor_values[1]*h), int(factor_values[2]*w))
     def getOutputShape( self ):
         return self.out_shape
     def scale(self, image):
@@ -32,6 +34,9 @@ def loadTiffData(fname):
 
     tf = tifffile.TiffFile(fname)
     data = tf.asarray()
+    if len(data.shape)==4:
+        data = numpy.array([data])
+
     data = numpy.rollaxis(data, 2, 1)
     print("in shape: ", data.shape)
     md = tf.imagej_metadata
@@ -39,25 +44,25 @@ def loadTiffData(fname):
     res_tag = tf.pages.get(0).tags["XResolution"]
     xy = res_tag.value[1]/res_tag.value[0]
     z = md["spacing"]
+    #TODO find the translation
+    translation = {"t" : 0, "c" : 0, "z" : 0, "y" : 0, "x" : 0 }
+    scale = {"t" : 1, "c" : 1, "z" : z, "y" : xy, "x" : xy }
+    return data, (translation, scale)
 
-    return data, { "z": z, "y" : xy, "x" : xy }
 
-
-def loadZarrData(fname):
+def loadZarrData(fname, scale = 0):
     #dask.config.set(workers=2)
     inpth = pathlib.Path(fname)
 
     ms = ngff_zarr.from_ngff_zarr(inpth)
-    img = ms.images[0]
+    img = ms.images[scale]
 
-    if inline:
-        data = dask.array.from_zarr(pathlib.Path(inpth, ms.metadata.datasets[0].path ), inline = True)
-    else:
-        data = img.data
+    data = img.data
     xy = img.scale["x"]
     z = img.scale["z"]
-
-    return data, { "z": z, "y" : xy, "x" : xy }
+    scales = { "z": z, "y" : xy, "x" : xy }
+    print("loaded: ", data.shape)
+    return data, (img.translation, img.scale)
 
 
 class Predictor:
@@ -65,34 +70,52 @@ class Predictor:
         self.outpath = None
         self.dims = ["t", "c", "z", "y", "x"]
         self.translation = { k : 0 for k in self.dims }
-
+        self.out_scales = {"t":1, "c":1, "z":1.0, "y":1.0, "x":1.0}
     def setOutpath(self, outpath):
         self.outpath = outpath
 
     def setChannels(self, channels):
         self.channels = channels
 
-    def processData(self, data, scales):
+    def setOutScales(self, scales):
+        self.out_scales = scales
+
+    def setTransformations(self, original_translation, original_scales):
+        self.in_scales = original_scales
+        self.translation = {
+            d : original_translation[d] + (self.out_scales[d] - original_scales[d])*0.5 for d in original_scales
+            }
+    def processData(self, data):
+        print("predicting", data.shape, "channels", self.channels)
         first = 0
         last = data.shape[0]
 
         indexes = [i for i in range(first, last)]
 
-        z = scales["z"]
-        xy = scales["x"]
+        z = self.in_scales["z"]
+        xy = self.in_scales["x"]
 
-        scaler = ScaleImage( data.shape, (z, xy, xy) ) #scale to 1um
-        print("scales: ", xy, z)
+        target = [ self.out_scales[k] for k in self.out_scales ][-3:]
+
+        scaler = ScaleImage( data.shape, (z, xy, xy), target=target ) #scale to 1um
 
 
-        new_scales = {"t":1, "c":1, "z":1.0, "y":1.0, "x":1.0}
-        model = models.CellposeModel( gpu=True )
+        new_scales = self.out_scales
+
+        model = models.CellposeModel( pretrained_model="cellpose_1787226175.3239937", gpu=True )
         anisotropy = new_scales["z"]/new_scales["x"]
 
         def torchit( block_id, model=model, data=data, anisotropy=anisotropy, scaler = scaler):
             #get scale version of image.
             simg = scaler.scale( numpy.array( data[ block_id[0], self.channels ] ) )
-            y = model.eval( simg, z_axis=1,channel_axis=0, do_3D = True, anisotropy=anisotropy, normalize={"percentile": [1, 99]} )
+            y = model.eval(
+                simg,
+                z_axis=1,
+                channel_axis=0,
+                do_3D = True,
+                anisotropy=anisotropy,
+                normalize={"percentile": [1, 99]},
+                flow3D_smooth = 0 )
             #recover the time axis
             pred = numpy.expand_dims(y[0], (0, 1))
             return pred
@@ -107,7 +130,7 @@ class Predictor:
 
         oi = ngff_zarr.to_ngff_image(out, dims=self.dims, translation=self.translation, scale=new_scales)
         print("multiscales")
-        next_ms = ngff_zarr.to_multiscales( oi, cache=False, chunks=(1, 1, *data.shape[2:]) )
+        next_ms = ngff_zarr.to_multiscales( oi, chunks=(1, 1, *data.shape[2:]) )
         print("writing: ", self.outpath)
         ngff_zarr.to_ngff_zarr( self.outpath, next_ms, overwrite=False )
 
@@ -117,9 +140,9 @@ if __name__=="__main__":
     img_path = pathlib.Path(sys.argv[1])
     #dask.config.set(workers=2)
     if img_path.suffix == '.zarr':
-        data, scales = loadZarrData(img_path)
+        data, transforms = loadZarrData(img_path)
     else:
-        data, scales = loadTiffData(img_path)
+        data, transforms = loadTiffData(img_path)
 
     oname = img_path.stem.replace(" ", "_")
     opth = pathlib.Path( img_path.parent, "%s_cp-masks.zarr"%oname )
@@ -128,4 +151,10 @@ if __name__=="__main__":
     predictor = Predictor()
     predictor.setChannels( slice(0,1) )
     predictor.setOutpath(opth)
-    predictor.processData(data, scales)
+    osc = dict(transforms[1])
+    osc['x'] = osc['x']*1.
+    osc['y'] = osc['y']*1.
+    print(osc)
+    predictor.setOutScales(osc)
+    predictor.setTransformations( *transforms )
+    predictor.processData(data)
